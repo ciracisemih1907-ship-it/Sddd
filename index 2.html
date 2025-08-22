@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>3D Cep Koşucu (Temple-Run tarzı)</title>
+<style>
+  html, body { margin:0; height:100%; background:#0b0e14; overflow:hidden; }
+  #overlay {
+    position:fixed; left:0; right:0; top:0; padding: env(safe-area-inset-top) 12px 8px 12px;
+    display:flex; justify-content:space-between; align-items:center; pointer-events:none;
+    font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; color:#fff; font-weight:700;
+    text-shadow:0 2px 10px rgba(0,0,0,.6);
+  }
+  .pill { background:rgba(0,0,0,.35); border:1px solid rgba(255,255,255,.12); padding:8px 12px; border-radius:999px; pointer-events:auto;}
+  #center { position:fixed; inset:0; display:grid; place-items:center; text-align:center; color:#fff; padding:24px; }
+  #card {
+    background:rgba(0,0,0,.5); border:1px solid rgba(255,255,255,.15); border-radius:16px; padding:22px; max-width:520px;
+    box-shadow:0 20px 60px rgba(0,0,0,.6); backdrop-filter:blur(10px);
+  }
+  h1 { margin:0 0 8px 0; font-size:28px; }
+  p { margin:8px 0; line-height:1.45; }
+  kbd { background:#161b26; border:1px solid #263043; border-radius:6px; padding:2px 6px; }
+  .btn { border:0; border-radius:12px; padding:12px 16px; font-weight:800; }
+  #pauseBtn { font-size:16px; }
+  #hint { position:fixed; bottom:calc(16px + env(safe-area-inset-bottom)); left:0; right:0; display:flex; justify-content:center; }
+  #hint .pill { font-weight:600; }
+  .hide { display:none !important; }
+</style>
+</head>
+<body>
+<div id="overlay">
+  <div class="pill">Skor: <span id="score">0</span></div>
+  <div class="pill">Rekor: <span id="best">0</span></div>
+  <button id="pauseBtn" class="pill" aria-label="Duraklat">⏸︎</button>
+</div>
+
+<div id="center">
+  <div id="card">
+    <h1>🏃‍♀️ 3D Cep Koşucu</h1>
+    <p>Temple Run tarzı 3D sonsuz koşu. 3 şerit: sola/sağa geç, zıpla, engellerden kaç.</p>
+    <p><strong>Kontroller</strong><br>
+      Mobil: <em>Sağa/Sola kaydır</em> = Şerit değiştir · <em>Yukarı kaydır</em> = Zıpla<br>
+      Klavye: <kbd>A</kbd>/<kbd>←</kbd> ve <kbd>D</kbd>/<kbd>→</kbd> · <kbd>W</kbd>/<kbd>↑</kbd>/<kbd>Space</kbd> = Zıpla · <kbd>P</kbd> = Duraklat
+    </p>
+    <button id="startBtn" class="btn">Başla</button>
+  </div>
+</div>
+
+<div id="hint"><div class="pill">İpucu: Kaydırarak şerit değiştir, yukarı kaydırarak zıpla.</div></div>
+
+<canvas id="c"></canvas>
+
+<!-- Three.js from CDN -->
+<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+
+<script>
+(() => {
+  // Renderer & scene
+  const canvas = document.getElementById('c');
+  const renderer = new THREE.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'});
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.setSize(innerWidth, innerHeight, false);
+  renderer.setClearColor(0x0b0e14, 1);
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0x0b0e14, 12, 70);
+
+  const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 200);
+  camera.position.set(0, 4.5, 8);
+  camera.rotation.x = -0.2;
+
+  window.addEventListener('resize', () => {
+    renderer.setSize(innerWidth, innerHeight, false);
+    camera.aspect = innerWidth/innerHeight;
+    camera.updateProjectionMatrix();
+  }, {passive:true});
+
+  // Lighting
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x334466, 0.7);
+  scene.add(hemi);
+  const dir = new THREE.DirectionalLight(0xffffff, 0.9);
+  dir.position.set(5,10,2);
+  scene.add(dir);
+
+  // Lane positions (x)
+  const LANES = [-2, 0, 2];
+
+  // Player
+  const playerGeo = new THREE.BoxGeometry(0.9, 1.2, 0.9);
+  const playerMat = new THREE.MeshStandardMaterial({color:0x51c1ff, roughness:0.6, metalness:0.1});
+  const player = new THREE.Mesh(playerGeo, playerMat);
+  player.position.set(0, 0.6, 0);
+  scene.add(player);
+
+  // Simple "head" detail
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.7,0.5,0.7), new THREE.MeshStandardMaterial({color:0xa6e0ff}));
+  head.position.set(0, 1.3, 0);
+  player.add(head);
+
+  // Ground: tiled segments that recycle
+  const groundMat = new THREE.MeshStandardMaterial({color:0x1b2130, roughness:1});
+  const groundGeo = new THREE.BoxGeometry(8, 0.2, 20);
+  const groundSegments = [];
+  for (let i=0; i<4; i++) {
+    const g = new THREE.Mesh(groundGeo, groundMat);
+    g.position.set(0, 0, -i*20);
+    g.receiveShadow = true;
+    scene.add(g);
+    groundSegments.push(g);
+  }
+
+  // Side walls / scenery
+  const sideMat = new THREE.MeshStandardMaterial({color:0x141b27, roughness:1});
+  function makeWall(z) {
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(0.2, 3, 20), sideMat);
+    wall.position.set(-4.1, 1.5, z);
+    const wall2 = wall.clone(); wall2.position.x = 4.1;
+    scene.add(wall, wall2);
+    return [wall, wall2];
+  }
+  const sideGroups = [ ...makeWall(0), ...makeWall(-20), ...makeWall(-40) ];
+
+  // Obstacles (pooled)
+  const obsMat1 = new THREE.MeshStandardMaterial({color:0xff6b6b});
+  const obsMat2 = new THREE.MeshStandardMaterial({color:0xffb84d});
+  const obstaclePool = [];
+  function makeObstacle() {
+    const type = Math.random() < 0.5 ? 'box' : 'arch';
+    let mesh;
+    if (type === 'box') {
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1 + Math.random()*0.8, 1.1), obsMat1);
+    } else {
+      // low arch to force jump
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.8, 1.2), obsMat2);
+    }
+    mesh.visible = false;
+    scene.add(mesh);
+    return {mesh, lane:0, z:0, active:false, type};
+  }
+  for (let i=0;i<18;i++) obstaclePool.push(makeObstacle());
+
+  function spawnObstacle(zBase) {
+    const o = obstaclePool.find(o=>!o.active) || obstaclePool[0];
+    o.active = true;
+    o.type = Math.random() < 0.5 ? 'box' : 'arch';
+    o.mesh.material = (o.type === 'box') ? obsMat1 : obsMat2;
+    o.mesh.scale.y = 1;
+    o.lane = LANES[(Math.random()*LANES.length)|0];
+    o.z = zBase;
+    o.mesh.position.set(o.lane, (o.type==='box'?0.55:0.4), zBase);
+    o.mesh.visible = true;
+  }
+
+  // Coins
+  const coinGeo = new THREE.TorusGeometry(0.25, 0.07, 8, 16);
+  const coinMat = new THREE.MeshStandardMaterial({color:0xfff066, emissive:0x332200, metalness:0.2, roughness:0.4});
+  const coinPool = [];
+  function makeCoin(){
+    const m = new THREE.Mesh(coinGeo, coinMat); m.rotation.x = Math.PI/2; m.visible=false; scene.add(m);
+    return {mesh:m, lane:0, z:0, active:false};
+  }
+  for (let i=0;i<24;i++) coinPool.push(makeCoin());
+  function spawnCoinRow(zBase) {
+    for (let i=0;i<3;i++) {
+      const c = coinPool.find(c=>!c.active) || coinPool[0];
+      c.active = true;
+      const lane = LANES[(Math.random()*LANES.length)|0];
+      c.lane = lane;
+      const z = zBase - i*1.5;
+      c.z = z;
+      c.mesh.position.set(lane, 0.9 + (Math.random()<.3?0.6:0), z);
+      c.mesh.visible = true;
+    }
+  }
+
+  // Game state
+  const ui = {
+    score: document.getElementById('score'),
+    best: document.getElementById('best'),
+    pauseBtn: document.getElementById('pauseBtn'),
+    startBtn: document.getElementById('startBtn'),
+    center: document.getElementById('center'),
+    hint: document.getElementById('hint'),
+  };
+  const state = {
+    playing:false, paused:false, over:false,
+    laneIndex:1,
+    targetX: [-2,0,2][1],
+    vy:0,
+    y:0.6,
+    gravity:-0.035,
+    jumpVel:0.9,
+    speed:0.35,
+    maxSpeed:0.9,
+    dist:0,
+    score:0,
+    best: Number(localStorage.getItem('runner3d_best')||0),
+    nextSpawnZ:-16,
+    nextCoinZ:-10,
+  };
+  ui.best.textContent = state.best;
+
+  function reset(){
+    state.playing = true; state.paused = false; state.over=false;
+    state.laneIndex = 1; state.targetX = [ -2,0,2 ][1];
+    state.vy = 0; state.y = 0.6;
+    state.speed = 0.35; state.dist = 0; state.score = 0;
+    state.nextSpawnZ = -16; state.nextCoinZ = -10;
+    player.position.set(0, 0.6, 4);
+    for (const o of obstaclePool){ o.active=false; o.mesh.visible=false; }
+    for (const c of coinPool){ c.active=false; c.mesh.visible=false; }
+    ui.score.textContent = 0;
+  }
+
+  // Input: swipe & keys
+  let touchStart = null;
+  function onTouchStart(e){ const t = e.changedTouches? e.changedTouches[0]: e; touchStart = {x:t.clientX, y:t.clientY, time:performance.now()}; }
+  function onTouchEnd(e){
+    if (!touchStart) return;
+    const t = e.changedTouches? e.changedTouches[0]: e;
+    const dx = t.clientX - touchStart.x;
+    const dy = t.clientY - touchStart.y;
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+    if (Math.max(ax, ay) < 24) { jump(); touchStart=null; return; }
+    if (ax > ay) { if (dx>0) laneRight(); else laneLeft(); }
+    else { if (dy < 0) jump(); }
+    touchStart=null;
+  }
+  function laneLeft(){ if (state.laneIndex>0){ state.laneIndex--; state.targetX = [-2,0,2][state.laneIndex]; }}
+  function laneRight(){ if (state.laneIndex<2){ state.laneIndex++; state.targetX = [-2,0,2][state.laneIndex]; }}
+  function jump(){ if (state.y <= 0.61) { state.vy = state.jumpVel; }}
+  addEventListener('touchstart', onTouchStart, {passive:true});
+  addEventListener('touchend', onTouchEnd, {passive:true});
+
+  addEventListener('keydown', (e)=>{
+    const k = e.key.toLowerCase();
+    if (k==='a' || e.key==='ArrowLeft') laneLeft();
+    if (k==='d' || e.key==='ArrowRight') laneRight();
+    if (k===' ' || k==='w' || e.key==='ArrowUp') jump();
+    if (k==='p') togglePause();
+  });
+
+  function togglePause(){
+    if (!state.playing) return;
+    state.paused = !state.paused;
+    document.getElementById('pauseBtn').textContent = state.paused ? '▶︎' : '⏸︎';
+  }
+  document.getElementById('pauseBtn').addEventListener('click', togglePause);
+
+  document.getElementById('startBtn').addEventListener('click', ()=>{
+    document.getElementById('center').classList.add('hide');
+    document.getElementById('hint').classList.remove('hide');
+    reset();
+  });
+
+  // Helpers
+  const tmpBoxPlayer = new THREE.Box3();
+  const tmpBoxObs = new THREE.Box3();
+
+  function update(dt){
+    if (!state.playing || state.paused) return;
+
+    // Move track towards player
+    for (const g of groundSegments){
+      g.position.z += state.speed * dt;
+      if (g.position.z > 10) g.position.z -= 80;
+    }
+    for (const w of sideGroups){
+      w.position.z += state.speed * dt;
+      if (w.position.z > 10) w.position.z -= 60;
+    }
+
+    // Smooth lane move
+    player.position.x += (state.targetX - player.position.x) * 0.2 * Math.min(1, dt/16);
+
+    // Jump physics
+    state.vy += state.gravity * dt * 0.06;
+    state.y += state.vy * dt * 0.06;
+    if (state.y < 0.6) { state.y = 0.6; state.vy = 0; }
+    player.position.y = state.y;
+
+    // Spawn obstacles & coins ahead (move towards +z)
+    state.nextSpawnZ -= state.speed * dt * 0.06;
+    if (state.nextSpawnZ > -6) state.nextSpawnZ = -6;
+    if (Math.abs(state.nextSpawnZ) < 1) {
+      spawnObstacle(-45);
+      state.nextSpawnZ = -16 - Math.random()*8;
+    }
+
+    state.nextCoinZ -= state.speed * dt * 0.06;
+    if (Math.abs(state.nextCoinZ) < 1) {
+      spawnCoinRow(-35 - Math.random()*6);
+      state.nextCoinZ = -10 - Math.random()*8;
+    }
+
+    // Move obstacles & coins
+    for (const o of obstaclePool){
+      if (!o.active) continue;
+      o.z += state.speed * dt * 0.06;
+      o.mesh.position.z = o.z;
+      if (o.z > 8) { o.active=false; o.mesh.visible=false; continue; }
+      // collision
+      tmpBoxPlayer.setFromObject(player);
+      tmpBoxObs.setFromObject(o.mesh);
+      if (tmpBoxPlayer.intersectsBox(tmpBoxObs)) {
+        gameOver();
+        return;
+      }
+    }
+    for (const c of coinPool){
+      if (!c.active) continue;
+      c.mesh.rotation.z += 0.08 * (dt/16);
+      c.z += state.speed * dt * 0.06;
+      c.mesh.position.z = c.z;
+      if (c.z > 8) { c.active=false; c.mesh.visible=false; continue; }
+      // collect
+      tmpBoxPlayer.setFromObject(player);
+      const boxC = new THREE.Box3().setFromObject(c.mesh);
+      if (tmpBoxPlayer.intersectsBox(boxC)) {
+        c.active=false; c.mesh.visible=false;
+        state.score += 5;
+        document.getElementById('score').textContent = state.score|0;
+      }
+    }
+
+    // Distance / score / difficulty
+    state.dist += state.speed * dt * 0.001;
+    state.score += state.speed * dt * 0.05;
+    document.getElementById('score').textContent = (state.score|0);
+    if (state.speed < state.maxSpeed) state.speed += 0.00025 * dt;
+  }
+
+  function gameOver(){
+    state.playing=false; state.over=true;
+    const sc = (state.score|0);
+    const bestPrev = Number(localStorage.getItem('runner3d_best')||0);
+    if (sc > bestPrev) { localStorage.setItem('runner3d_best', sc); }
+    document.getElementById('best').textContent = Math.max(sc, bestPrev);
+    document.getElementById('card').innerHTML = `
+      <h1>💥 Oyun Bitti</h1>
+      <p>Skorun: <strong>${sc}</strong> — Rekor: <strong>${Math.max(sc, bestPrev)}</strong></p>
+      <button id="again" class="btn">Tekrar Oyna</button>
+    `;
+    document.getElementById('again').onclick = () => { document.getElementById('center').classList.add('hide'); reset(); }
+    document.getElementById('center').classList.remove('hide');
+  }
+
+  // Render loop
+  let last = performance.now();
+  function tick(now){
+    requestAnimationFrame(tick);
+    const dt = Math.min(50, now - last); last = now;
+    update(dt);
+    renderer.render(scene, camera);
+  }
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
